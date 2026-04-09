@@ -30,13 +30,20 @@ A VS Code extension that provides AI-powered code debugging using Anthropic's Cl
 
 ## Installation
 
-### From Source
+### Local Development (Standalone Web App + Backend)
 
 1. Clone this repository
-2. Run `npm install`
-3. Run `npm run compile`
-4. Run `npm run build-webview`
-5. Open in VS Code and press F5 to launch extension development host
+2. Copy `backend/.env.example` to `backend/.env` and add your `ANTHROPIC_API_KEY`
+3. Run `npm install`
+4. Development: `npm run dev:full` (starts backend + frontend)
+5. Open http://localhost:3000
+
+### VS Code Extension Development
+
+1. After local dev setup above
+2. Run `npm run compile`
+3. Run `npm run build-webview` (builds webview assets to dist/)
+4. Press F5 in VS Code to launch Extension Development Host
 
 ### Publishing
 

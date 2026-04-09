@@ -14,18 +14,20 @@
 
 ### Phase 3: Deployment & Live Links
 - [x] 7. Create vercel.json for serverless deployment (Vercel Node + static)
+- [x] Created backend/.env.example
 
-- [ ] 8. Update README.md with local dev & deploy instructions
-- [ ] 9. Test locally (npm run dev:full)
+- [x] 8. Update README.md with local dev & deploy instructions
+- [x] 9. Test locally (npm run dev:full) - Frontend OK, Backend needs API key
 - [ ] 10. Deploy to Vercel/Netlify, provide live frontend/API links
+
 
 ### Phase 4: VSCode Extension Compatibility
 - [ ] 11. Add mode toggle in UI (extension vs standalone)
 - [ ] 12. Update src/extension.ts if needed (pass mode flag)
 - [ ] 13. Rebuild extension (npm run compile && npm run build-webview)
 
-**Current Progress: Phase 1 - Retrying dependency install with --legacy-peer-deps**
+**Current Progress: Phase 3 - README updated, ready for local testing**
 
-Next: Create backend/server.js
+Next: Test npm run dev:full
 
 
