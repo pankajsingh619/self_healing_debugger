@@ -3,7 +3,7 @@ import react from '@vitejs/plugin-react'
 
 export default defineConfig({
   plugins: [react()],
-  base: '/self-healing-debugger/',
+  base: '/self_healing_debugger/',
   root: 'src',
   publicDir: '../public',
   build: {

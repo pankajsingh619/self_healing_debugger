@@ -3,7 +3,7 @@
   "displayName": "Self-Healing Debugger",
   "description": "AI-powered code debugging tool using Claude",
   "version": "1.0.0",
-  "homepage": "https://pankajsingh619.github.io/self-healing-debugger",
+  "homepage": "https://pankajsingh619.github.io/self_healing_debugger",
   "engines": {
     "vscode": "^1.74.0"
   },
