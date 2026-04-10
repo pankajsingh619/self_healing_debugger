@@ -1,84 +1,32 @@
-import React, { useState } from 'react';
-import { AlertCircle, CheckCircle, Code, Zap, Play, Copy, Download } from 'lucide-react';
+import React, { useState, useRef } from 'react';
+import Editor from '@monaco-editor/react';
+import {
+  Zap, Code, CheckCircle, AlertTriangle,
+  Copy, ChevronDown, ChevronUp, Github, Loader2,
+} from 'lucide-react';
+import { analyze } from './analyzer/index.mjs';
 
-const SelfHealingDebugger = () => {
-  const [code, setCode] = useState('');
-  const [language, setLanguage] = useState('python');
-  const [error, setError] = useState('');
-  const [isAnalyzing, setIsAnalyzing] = useState(false);
-  const [analysis, setAnalysis] = useState(null);
-  const [fixedCode, setFixedCode] = useState('');
+const SEVERITY_STYLES = {
+  critical: { border: '#f85149', bg: '#3d000044', badge: '#f85149', text: '#ff7b72' },
+  high:     { border: '#d29922', bg: '#2d1f0044', badge: '#d29922', text: '#e3b341' },
+  medium:   { border: '#58a6ff', bg: '#001d3d44', badge: '#58a6ff', text: '#79c0ff' },
+  low:      { border: '#8b949e', bg: '#1c212844', badge: '#8b949e', text: '#b1bac4' },
+};
 
-  const analyzeCode = async () => {
-    if (!code.trim()) {
-      setError('Please enter some code to analyze');
-      return;
-    }
-    // Backend handles API key - no client-side check needed
+const TYPE_ICONS = {
+  syntax: '🔴', logic: '🟡', runtime: '🟠', performance: '🔵', security: '🛡️', error: '🟠', style: '🔵',
+};
 
-    setIsAnalyzing(true);
-    setError('');
-    setAnalysis(null);
-    setFixedCode('');
+const LANGUAGES = [
+  { id: 'python',     label: 'Python',     emoji: '🐍' },
+  { id: 'javascript', label: 'JavaScript', emoji: '⚡' },
+  { id: 'java',       label: 'Java',       emoji: '☕' },
+  { id: 'cpp',        label: 'C++',        emoji: '⚙' },
+  { id: 'c',          label: 'C',          emoji: '⚙' },
+];
 
-    try {
-      const response = await fetch('/api/analyze', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          code,
-          language
-        })
-      });
-
-      const data = await response.json();
-      const content = data.content[0].text;
-
-      // Clean and parse JSON response
-      let cleanContent = content.trim();
-      cleanContent = cleanContent.replace(/```json\n?/g, '').replace(/```\n?/g, '');
-
-      const result = JSON.parse(cleanContent);
-      setAnalysis(result);
-      setFixedCode(result.fixedCode || '');
-    } catch (err) {
-      setError('Analysis failed: ' + err.message);
-    } finally {
-      setIsAnalyzing(false);
-    }
-  };
-
-  const applyFix = () => {
-    if (fixedCode) {
-      setCode(fixedCode);
-      setAnalysis(null);
-      setFixedCode('');
-    }
-  };
-
-  const copyToClipboard = (text) => {
-    navigator.clipboard.writeText(text);
-  };
-
-  const getSeverityColor = (severity) => {
-    const colors = {
-      critical: 'bg-red-100 text-red-800 border-red-300',
-      high: 'bg-orange-100 text-orange-800 border-orange-300',
-      medium: 'bg-yellow-100 text-yellow-800 border-yellow-300',
-      low: 'bg-blue-100 text-blue-800 border-blue-300'
-    };
-    return colors[severity] || colors.medium;
-  };
-
-  const getTypeIcon = (type) => {
-    return type === 'syntax' ? '🔴' : type === 'logic' ? '🟡' :
-           type === 'runtime' ? '🟠' : type === 'performance' ? '🔵' : '🟣';
-  };
-
-  const exampleCode = {
-    python: `def calculate_average(numbers):
+const EXAMPLE_CODE = {
+  python: `def calculate_average(numbers):
     total = 0
     for num in numbers:
         total += num
@@ -86,8 +34,8 @@ const SelfHealingDebugger = () => {
 
 result = calculate_average([])
 print(result)`,
-    javascript: `function findMax(arr) {
-    let max = arr[0];
+  javascript: `function findMax(arr) {
+    var max = arr[0];
     for (let i = 1; i <= arr.length; i++) {
         if (arr[i] > max) {
             max = arr[i];
@@ -97,17 +45,16 @@ print(result)`,
 }
 
 console.log(findMax([1, 5, 3, 9, 2]));`,
-    java: `public class Calculator {
+  java: `public class Calculator {
     public static void main(String[] args) {
         int result = divide(10, 0);
         System.out.println(result);
     }
-
     public static int divide(int a, int b) {
         return a / b;
     }
 }`,
-    cpp: `#include <iostream>
+  cpp: `#include <iostream>
 using namespace std;
 
 int main() {
@@ -117,233 +64,319 @@ int main() {
     }
     return 0;
 }`,
-    c: `#include <stdio.h>
+  c: `#include <stdio.h>
 
 int main() {
     int *ptr;
     *ptr = 10;
     printf("%d", *ptr);
     return 0;
-}`
+}`,
+};
+
+export default function SelfHealingDebugger() {
+  const [code, setCode]               = useState('');
+  const [language, setLanguage]       = useState('python');
+  const [isAnalyzing, setIsAnalyzing] = useState(false);
+  const [analysis, setAnalysis]       = useState(null);
+  const [openIssues, setOpenIssues]   = useState({});
+  const [toast, setToast]             = useState(null);
+  const editorRef = useRef(null);
+  const monacoRef = useRef(null);
+  const decorRef  = useRef([]);
+
+  const showToast = (msg) => {
+    setToast(msg);
+    setTimeout(() => setToast(null), 2000);
   };
 
-  const loadExample = () => {
-    setCode(exampleCode[language] || '');
+  const clearDecorations = () => {
+    if (editorRef.current) {
+      decorRef.current = editorRef.current.deltaDecorations(decorRef.current, []);
+    }
+  };
+
+  const applyDecorations = (issues) => {
+    const editor = editorRef.current;
+    const monaco = monacoRef.current;
+    if (!editor || !monaco) return;
+    const decorations = issues
+      .filter(i => i.line)
+      .map(issue => ({
+        range: new monaco.Range(issue.line, 1, issue.line, 1),
+        options: {
+          isWholeLine: true,
+          className: `issue-${issue.severity}`,
+          overviewRuler: {
+            color: SEVERITY_STYLES[issue.severity]?.border || '#f85149',
+            position: monaco.editor.OverviewRulerLane.Right,
+          },
+        },
+      }));
+    decorRef.current = editor.deltaDecorations(decorRef.current, decorations);
+  };
+
+  const runAnalysis = () => {
+    if (!code.trim()) return;
+    setIsAnalyzing(true);
     setAnalysis(null);
-    setFixedCode('');
-    setError('');
+    setOpenIssues({});
+    clearDecorations();
+    setTimeout(() => {
+      const result = analyze(code, language);
+      setAnalysis(result);
+      setIsAnalyzing(false);
+      if (result.issues?.length > 0) {
+        setTimeout(() => applyDecorations(result.issues), 80);
+      }
+    }, 600);
+  };
+
+  const applyFix = () => {
+    if (analysis?.fixedCode) {
+      setCode(analysis.fixedCode);
+      setAnalysis(null);
+      setOpenIssues({});
+      clearDecorations();
+    }
+  };
+
+  const switchLanguage = (lang) => {
+    setLanguage(lang);
+    setAnalysis(null);
+    setOpenIssues({});
+    clearDecorations();
+  };
+
+  const copyText = (text) => {
+    navigator.clipboard.writeText(text).then(() => showToast('Copied!'));
   };
 
   return (
-    <div className="min-h-screen bg-gradient-to-br from-slate-900 via-purple-900 to-slate-900 p-6">
-      <div className="max-w-7xl mx-auto">
-        <div className="text-center mb-8">
-          <div className="flex items-center justify-center gap-3 mb-4">
-            <Zap className="w-12 h-12 text-yellow-400" />
-            <h1 className="text-4xl font-bold text-white">Self-Healing Debugger</h1>
+    <div style={{ minHeight: '100vh', backgroundColor: '#0d1117', color: '#e6edf3', fontFamily: 'Inter, system-ui, sans-serif', display: 'flex', flexDirection: 'column' }}>
+
+      <style>{`
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap');
+        * { box-sizing: border-box; margin: 0; padding: 0; }
+        html, body, #root { height: 100%; }
+        @keyframes spin { to { transform: rotate(360deg); } }
+        @keyframes pulse { 0%,100% { opacity:1; } 50% { opacity:0.35; } }
+        @keyframes scanBar { from { width:0; } to { width:100%; } }
+        .issue-critical { background-color: #f8514918 !important; }
+        .issue-high     { background-color: #d2992218 !important; }
+        .issue-medium   { background-color: #58a6ff18 !important; }
+        .issue-low      { background-color: #8b949e18 !important; }
+        ::-webkit-scrollbar { width: 6px; height: 6px; }
+        ::-webkit-scrollbar-track { background: #0d1117; }
+        ::-webkit-scrollbar-thumb { background: #30363d; border-radius: 3px; }
+      `}</style>
+
+      {/* Toast */}
+      {toast && (
+        <div style={{ position: 'fixed', top: 16, right: 16, zIndex: 9999, backgroundColor: '#3fb950', color: '#0d1117', padding: '8px 16px', borderRadius: 8, fontWeight: 600, fontSize: 13, boxShadow: '0 4px 16px rgba(0,0,0,0.5)' }}>
+          {toast}
+        </div>
+      )}
+
+      {/* ── Topbar ─────────────────────────────────────────────────────────── */}
+      <header style={{ height: 56, backgroundColor: '#161b22', borderBottom: '1px solid #30363d', display: 'flex', alignItems: 'center', padding: '0 20px', gap: 20, position: 'sticky', top: 0, zIndex: 100, flexShrink: 0 }}>
+        {/* Logo */}
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
+          <div style={{ width: 28, height: 28, backgroundColor: '#f0883e', borderRadius: 6, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+            <Zap size={15} color="#0d1117" />
           </div>
-          <p className="text-gray-300 text-lg">AI-powered debugging for Java, Python, C, C++, JavaScript & more</p>
+          <span style={{ fontWeight: 700, fontSize: 14, letterSpacing: '-0.3px', whiteSpace: 'nowrap' }}>Self-Healing Debugger</span>
         </div>
 
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-          {/* Input Section */}
-          <div className="bg-white/10 backdrop-blur-lg rounded-xl p-6 border border-white/20">
-            <div className="flex items-center justify-between mb-4">
-              <div className="flex items-center gap-2">
-                <Code className="w-5 h-5 text-blue-400" />
-                <h2 className="text-xl font-semibold text-white">Your Code</h2>
-              </div>
-              <div className="flex gap-2">
-                <select
-                  value={language}
-                  onChange={(e) => setLanguage(e.target.value)}
-                  className="px-3 py-1.5 bg-white/20 text-white rounded-lg border border-white/30 focus:outline-none focus:ring-2 focus:ring-blue-500"
-                >
-                  <option value="python">Python</option>
-                  <option value="javascript">JavaScript</option>
-                  <option value="java">Java</option>
-                  <option value="cpp">C++</option>
-                  <option value="c">C</option>
-                </select>
-                <button
-                  onClick={loadExample}
-                  className="px-3 py-1.5 bg-purple-600 hover:bg-purple-700 text-white rounded-lg text-sm transition-colors"
-                >
-                  Load Example
-                </button>
-              </div>
-            </div>
-
-            <textarea
-              value={code}
-              onChange={(e) => setCode(e.target.value)}
-              placeholder={`Paste your ${language} code here...`}
-              className="w-full h-96 p-4 bg-slate-900/50 text-gray-100 rounded-lg border border-white/20 focus:outline-none focus:ring-2 focus:ring-blue-500 font-mono text-sm resize-none"
-            />
-
+        {/* Language tabs */}
+        <div style={{ display: 'flex', gap: 2, flex: 1, justifyContent: 'center', overflow: 'auto' }}>
+          {LANGUAGES.map(lang => (
             <button
-              onClick={analyzeCode}
-              disabled={isAnalyzing}
-              className="w-full mt-4 px-6 py-3 bg-gradient-to-r from-blue-600 to-purple-600 hover:from-blue-700 hover:to-purple-700 text-white rounded-lg font-semibold flex items-center justify-center gap-2 transition-all disabled:opacity-50 disabled:cursor-not-allowed"
+              key={lang.id}
+              onClick={() => switchLanguage(lang.id)}
+              style={{ padding: '5px 12px', borderRadius: 6, fontSize: 12, fontWeight: 500, cursor: 'pointer', border: 'none', transition: 'all 0.15s', backgroundColor: language === lang.id ? '#1f6feb' : 'transparent', color: language === lang.id ? '#fff' : '#8b949e', whiteSpace: 'nowrap' }}
             >
-              {isAnalyzing ? (
-                <>
-                  <div className="animate-spin rounded-full h-5 w-5 border-2 border-white border-t-transparent"></div>
-                  Analyzing...
-                </>
-              ) : (
-                <>
-                  <Play className="w-5 h-5" />
-                  Analyze & Fix Code
-                </>
-              )}
+              {lang.emoji} {lang.label}
             </button>
+          ))}
+        </div>
 
-            {error && (
-              <div className="mt-4 p-4 bg-red-500/20 border border-red-500/50 rounded-lg flex items-start gap-2">
-                <AlertCircle className="w-5 h-5 text-red-400 flex-shrink-0 mt-0.5" />
-                <p className="text-red-200">{error}</p>
-              </div>
+        {/* Actions */}
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
+          <a href="https://github.com/pankajsingh619/self-healing-debugger" target="_blank" rel="noopener noreferrer" style={{ color: '#8b949e', display: 'flex', alignItems: 'center', padding: 4 }}>
+            <Github size={18} />
+          </a>
+          <button
+            onClick={runAnalysis}
+            disabled={isAnalyzing || !code.trim()}
+            style={{ padding: '6px 14px', borderRadius: 6, fontSize: 12, fontWeight: 600, cursor: code.trim() && !isAnalyzing ? 'pointer' : 'not-allowed', border: 'none', backgroundColor: code.trim() && !isAnalyzing ? '#238636' : '#21262d', color: code.trim() && !isAnalyzing ? '#fff' : '#484f58', display: 'flex', alignItems: 'center', gap: 5, transition: 'all 0.15s' }}
+          >
+            {isAnalyzing
+              ? <><Loader2 size={13} style={{ animation: 'spin 1s linear infinite' }} /> Analyzing...</>
+              : <><Zap size={13} /> Analyze</>}
+          </button>
+        </div>
+      </header>
+
+      {/* ── Main panels ─────────────────────────────────────────────────────── */}
+      <div style={{ flex: 1, display: 'flex', overflow: 'hidden', height: 'calc(100vh - 56px)' }}>
+
+        {/* Left — Editor */}
+        <div style={{ width: '45%', borderRight: '1px solid #30363d', display: 'flex', flexDirection: 'column' }}>
+          <div style={{ padding: '10px 14px', borderBottom: '1px solid #30363d', display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexShrink: 0 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: '#8b949e' }}>
+              <Code size={13} /><span>editor</span>
+            </div>
+            <button
+              onClick={() => { setCode(EXAMPLE_CODE[language] || ''); setAnalysis(null); setOpenIssues({}); clearDecorations(); }}
+              style={{ fontSize: 11, padding: '3px 9px', borderRadius: 5, cursor: 'pointer', border: '1px solid #30363d', backgroundColor: '#21262d', color: '#8b949e' }}
+            >
+              Load Example
+            </button>
+          </div>
+          <div style={{ flex: 1, overflow: 'hidden' }}>
+            <Editor
+              height="100%"
+              language={language === 'cpp' ? 'cpp' : language === 'c' ? 'c' : language}
+              value={code}
+              onChange={val => setCode(val || '')}
+              theme="vs-dark"
+              options={{ minimap: { enabled: false }, fontSize: 14, fontFamily: '"JetBrains Mono", "Fira Code", ui-monospace, monospace', scrollBeyondLastLine: false, padding: { top: 12 }, glyphMargin: true, lineNumbers: 'on', smoothScrolling: true }}
+              onMount={(editor, monaco) => { editorRef.current = editor; monacoRef.current = monaco; }}
+            />
+          </div>
+        </div>
+
+        {/* Right — Results */}
+        <div style={{ flex: 1, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
+          <div style={{ padding: '10px 14px', borderBottom: '1px solid #30363d', display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, color: '#8b949e', flexShrink: 0 }}>
+            <CheckCircle size={13} /><span>analysis results</span>
+            {analysis && (
+              <span style={{ marginLeft: 'auto', fontSize: 11, padding: '2px 8px', borderRadius: 10, backgroundColor: analysis.hasIssues ? '#3d000066' : '#0d2d0d66', color: analysis.hasIssues ? '#f85149' : '#3fb950', border: `1px solid ${analysis.hasIssues ? '#f8514933' : '#3fb95033'}` }}>
+                {analysis.hasIssues ? `${analysis.issues.length} issue${analysis.issues.length !== 1 ? 's' : ''}` : 'clean'}
+              </span>
             )}
           </div>
 
-          {/* Analysis Section */}
-          <div className="bg-white/10 backdrop-blur-lg rounded-xl p-6 border border-white/20">
-            <h2 className="text-xl font-semibold text-white mb-4 flex items-center gap-2">
-              <CheckCircle className="w-5 h-5 text-green-400" />
-              Analysis Results
-            </h2>
+          <div style={{ flex: 1, overflowY: 'auto', padding: 14, display: 'flex', flexDirection: 'column', gap: 10 }}>
 
-            <div className="space-y-4 max-h-[600px] overflow-y-auto">
-              {!analysis && !isAnalyzing && (
-                <div className="text-center py-12 text-gray-400">
-                  <Code className="w-16 h-16 mx-auto mb-4 opacity-50" />
-                  <p>Enter code and click "Analyze & Fix Code" to begin</p>
+            {/* Empty state */}
+            {!isAnalyzing && !analysis && (
+              <div style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', color: '#484f58', gap: 10, textAlign: 'center' }}>
+                <Code size={40} />
+                <p style={{ fontSize: 14, fontWeight: 500, color: '#6e7681' }}>Ready to analyze</p>
+                <p style={{ fontSize: 12, maxWidth: 220, lineHeight: 1.6 }}>Paste code or load an example, then click Analyze</p>
+              </div>
+            )}
+
+            {/* Loading state */}
+            {isAnalyzing && (
+              <>
+                <div style={{ height: 3, backgroundColor: '#21262d', borderRadius: 2, overflow: 'hidden' }}>
+                  <div style={{ height: '100%', backgroundColor: '#1f6feb', borderRadius: 2, animation: 'scanBar 0.6s ease-out forwards' }} />
                 </div>
-              )}
+                {[1, 2, 3].map(i => (
+                  <div key={i} style={{ height: 64, backgroundColor: '#161b22', borderRadius: 8, border: '1px solid #30363d', animation: 'pulse 1.5s ease-in-out infinite', animationDelay: `${i * 0.15}s` }} />
+                ))}
+              </>
+            )}
 
-              {analysis && (
-                <>
-                  {analysis.hasIssues ? (
-                    <div className="space-y-3">
-                      <div className="p-3 bg-yellow-500/20 border border-yellow-500/50 rounded-lg">
-                        <p className="text-yellow-200 font-semibold">
-                          Found {analysis.issues.length} issue{analysis.issues.length > 1 ? 's' : ''}
-                        </p>
+            {/* Results */}
+            {!isAnalyzing && analysis && (
+              <>
+                {/* Summary banner */}
+                <div style={{ padding: '10px 14px', borderRadius: 8, backgroundColor: analysis.hasIssues ? '#2d1f0066' : '#0d2d0d66', border: `1px solid ${analysis.hasIssues ? '#d2992244' : '#3fb95044'}`, display: 'flex', alignItems: 'center', gap: 8 }}>
+                  {analysis.hasIssues
+                    ? <AlertTriangle size={16} color="#e3b341" />
+                    : <CheckCircle size={16} color="#3fb950" />}
+                  <span style={{ fontWeight: 600, fontSize: 13, color: analysis.hasIssues ? '#e3b341' : '#3fb950' }}>
+                    {analysis.hasIssues
+                      ? `${analysis.issues.length} issue${analysis.issues.length !== 1 ? 's' : ''} detected`
+                      : 'No issues found — looks good!'}
+                  </span>
+                </div>
+
+                {/* Issue cards */}
+                {analysis.issues?.map((issue, idx) => {
+                  const s = SEVERITY_STYLES[issue.severity] || SEVERITY_STYLES.low;
+                  return (
+                    <div key={idx} style={{ borderRadius: 8, border: '1px solid #30363d', borderLeft: `3px solid ${s.border}`, backgroundColor: '#161b22', overflow: 'hidden' }}>
+                      <button
+                        onClick={() => setOpenIssues(p => ({ ...p, [idx]: !p[idx] }))}
+                        style={{ width: '100%', padding: '10px 14px', display: 'flex', alignItems: 'flex-start', gap: 10, backgroundColor: 'transparent', border: 'none', cursor: 'pointer', textAlign: 'left', color: '#e6edf3' }}
+                      >
+                        <span style={{ fontSize: 14, flexShrink: 0, marginTop: 1 }}>{TYPE_ICONS[issue.type] || '⚠️'}</span>
+                        <div style={{ flex: 1, minWidth: 0 }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 4, flexWrap: 'wrap' }}>
+                            <span style={{ fontSize: 10, fontWeight: 700, padding: '1px 5px', borderRadius: 3, backgroundColor: s.bg, color: s.badge, border: `1px solid ${s.border}44`, textTransform: 'uppercase', letterSpacing: '0.6px' }}>{issue.severity}</span>
+                            <span style={{ fontSize: 11, color: '#8b949e', fontFamily: '"JetBrains Mono", monospace' }}>
+                              {issue.type}{issue.line ? ` · line ${issue.line}` : ''}
+                            </span>
+                          </div>
+                          <p style={{ fontSize: 12, color: '#c9d1d9', lineHeight: 1.55, margin: 0 }}>{issue.description}</p>
+                        </div>
+                        {openIssues[idx]
+                          ? <ChevronUp size={13} color="#8b949e" style={{ flexShrink: 0, marginTop: 2 }} />
+                          : <ChevronDown size={13} color="#8b949e" style={{ flexShrink: 0, marginTop: 2 }} />}
+                      </button>
+                      {openIssues[idx] && (
+                        <div style={{ padding: '8px 14px 12px 38px', borderTop: '1px solid #30363d' }}>
+                          <p style={{ fontSize: 11, color: '#8b949e', marginBottom: 6 }}>Suggested fix:</p>
+                          <code style={{ display: 'block', fontSize: 11, padding: '8px 10px', borderRadius: 6, backgroundColor: '#0d1117', color: '#79c0ff', fontFamily: '"JetBrains Mono", monospace', whiteSpace: 'pre-wrap', border: '1px solid #30363d', lineHeight: 1.6 }}>{issue.suggestion}</code>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+
+                {/* Fixed code */}
+                {analysis.hasIssues && analysis.fixedCode && (
+                  <div style={{ borderRadius: 8, border: '1px solid #238636', backgroundColor: '#161b22', overflow: 'hidden' }}>
+                    <div style={{ padding: '8px 14px', borderBottom: '1px solid #238636', display: 'flex', alignItems: 'center', justifyContent: 'space-between', backgroundColor: '#0d2d0d' }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
+                        <CheckCircle size={13} color="#3fb950" />
+                        <span style={{ fontSize: 12, fontWeight: 600, color: '#3fb950' }}>Fixed Code</span>
                       </div>
-
-                      {analysis.issues.map((issue, idx) => (
-                        <div
-                          key={idx}
-                          className={`p-4 rounded-lg border ${getSeverityColor(issue.severity)}`}
-                        >
-                          <div className="flex items-start gap-2 mb-2">
-                            <span className="text-xl">{getTypeIcon(issue.type)}</span>
-                            <div className="flex-1">
-                              <div className="flex items-center gap-2 mb-1">
-                                <span className="font-semibold capitalize">{issue.type}</span>
-                                <span className="px-2 py-0.5 bg-white/30 rounded text-xs uppercase">
-                                  {issue.severity}
-                                </span>
-                                {issue.line && (
-                                  <span className="text-xs opacity-75">Line {issue.line}</span>
-                                )}
-                              </div>
-                              <p className="text-sm mb-2">{issue.description}</p>
-                              <div className="p-2 bg-white/20 rounded text-sm">
-                                <strong>Fix:</strong> {issue.suggestion}
-                              </div>
-                            </div>
-                          </div>
-                        </div>
-                      ))}
-
-                      {fixedCode && (
-                        <div className="mt-4">
-                          <div className="flex items-center justify-between mb-2">
-                            <h3 className="text-white font-semibold">Fixed Code:</h3>
-                            <div className="flex gap-2">
-                              <button
-                                onClick={() => copyToClipboard(fixedCode)}
-                                className="px-3 py-1 bg-white/20 hover:bg-white/30 text-white rounded text-sm flex items-center gap-1 transition-colors"
-                              >
-                                <Copy className="w-4 h-4" />
-                                Copy
-                              </button>
-                              <button
-                                onClick={applyFix}
-                                className="px-3 py-1 bg-green-600 hover:bg-green-700 text-white rounded text-sm flex items-center gap-1 transition-colors"
-                              >
-                                <Zap className="w-4 h-4" />
-                                Apply Fix
-                              </button>
-                            </div>
-                          </div>
-                          <pre className="p-4 bg-slate-900/70 text-gray-100 rounded-lg overflow-x-auto text-sm">
-                            <code>{fixedCode}</code>
-                          </pre>
-                        </div>
-                      )}
-
-                      {analysis.explanation && (
-                        <div className="p-4 bg-blue-500/20 border border-blue-500/50 rounded-lg">
-                          <h4 className="text-blue-200 font-semibold mb-2">Explanation:</h4>
-                          <p className="text-blue-100 text-sm">{analysis.explanation}</p>
-                        </div>
-                      )}
-
-                      {analysis.improvements && analysis.improvements.length > 0 && (
-                        <div className="p-4 bg-purple-500/20 border border-purple-500/50 rounded-lg">
-                          <h4 className="text-purple-200 font-semibold mb-2">Additional Improvements:</h4>
-                          <ul className="list-disc list-inside space-y-1 text-purple-100 text-sm">
-                            {analysis.improvements.map((imp, idx) => (
-                              <li key={idx}>{imp}</li>
-                            ))}
-                          </ul>
-                        </div>
-                      )}
+                      <div style={{ display: 'flex', gap: 6 }}>
+                        <button onClick={() => copyText(analysis.fixedCode)} style={{ fontSize: 11, padding: '3px 9px', borderRadius: 5, cursor: 'pointer', border: '1px solid #30363d', backgroundColor: '#21262d', color: '#8b949e', display: 'flex', alignItems: 'center', gap: 3 }}>
+                          <Copy size={10} /> Copy
+                        </button>
+                        <button onClick={applyFix} style={{ fontSize: 11, padding: '3px 9px', borderRadius: 5, cursor: 'pointer', border: 'none', backgroundColor: '#238636', color: '#fff', fontWeight: 600 }}>
+                          Apply Fix
+                        </button>
+                      </div>
                     </div>
-                  ) : (
-                    <div className="p-6 bg-green-500/20 border border-green-500/50 rounded-lg text-center">
-                      <CheckCircle className="w-12 h-12 text-green-400 mx-auto mb-3" />
-                      <p className="text-green-200 font-semibold text-lg">No issues found!</p>
-                      <p className="text-green-300 text-sm mt-2">Your code looks good.</p>
-                      {analysis.improvements && analysis.improvements.length > 0 && (
-                        <div className="mt-4 p-3 bg-white/10 rounded-lg text-left">
-                          <h4 className="text-green-200 font-semibold mb-2">Suggestions:</h4>
-                          <ul className="list-disc list-inside space-y-1 text-green-100 text-sm">
-                            {analysis.improvements.map((imp, idx) => (
-                              <li key={idx}>{imp}</li>
-                            ))}
-                          </ul>
-                        </div>
-                      )}
-                    </div>
-                  )}
-                </>
-              )}
-            </div>
+                    <Editor
+                      height="200px"
+                      language={language}
+                      value={analysis.fixedCode}
+                      theme="vs-dark"
+                      options={{ readOnly: true, minimap: { enabled: false }, fontSize: 13, fontFamily: '"JetBrains Mono", monospace', scrollBeyondLastLine: false, padding: { top: 8 } }}
+                    />
+                  </div>
+                )}
+
+                {/* Explanation */}
+                {analysis.explanation && (
+                  <div style={{ padding: '10px 12px', borderRadius: 8, backgroundColor: '#161b22', border: '1px solid #30363d', fontSize: 12, color: '#8b949e', lineHeight: 1.65 }}>
+                    <span style={{ fontWeight: 600, color: '#58a6ff' }}>Analysis: </span>{analysis.explanation}
+                  </div>
+                )}
+
+                {/* Improvements */}
+                {analysis.improvements?.length > 0 && (
+                  <div style={{ padding: '10px 12px', borderRadius: 8, backgroundColor: '#161b22', border: '1px solid #30363d' }}>
+                    <p style={{ fontSize: 11, fontWeight: 600, color: '#8b949e', marginBottom: 8, textTransform: 'uppercase', letterSpacing: '0.5px' }}>Suggestions</p>
+                    {analysis.improvements.map((imp, i) => (
+                      <p key={i} style={{ fontSize: 12, color: '#c9d1d9', padding: '4px 0', borderBottom: i < analysis.improvements.length - 1 ? '1px solid #21262d' : 'none', lineHeight: 1.55 }}>· {imp}</p>
+                    ))}
+                  </div>
+                )}
+              </>
+            )}
           </div>
-        </div>
-
-        {/* Features */}
-        <div className="mt-8 grid grid-cols-1 md:grid-cols-4 gap-4">
-          {[
-            { icon: '🔍', title: 'Smart Detection', desc: 'Identifies syntax, logic & runtime errors' },
-            { icon: '⚡', title: 'Auto-Fix', desc: 'Automatically repairs detected issues' },
-            { icon: '🎯', title: 'Best Practices', desc: 'Suggests code improvements' },
-            { icon: '🌐', title: 'Multi-Language', desc: 'Supports 5+ programming languages' }
-          ].map((feature, idx) => (
-            <div key={idx} className="bg-white/10 backdrop-blur-lg rounded-lg p-4 border border-white/20 text-center">
-              <div className="text-3xl mb-2">{feature.icon}</div>
-              <h3 className="text-white font-semibold mb-1">{feature.title}</h3>
-              <p className="text-gray-300 text-sm">{feature.desc}</p>
-            </div>
-          ))}
         </div>
       </div>
     </div>
   );
-};
-
-export default SelfHealingDebugger;
+}
